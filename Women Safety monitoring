@@ -1,0 +1,246 @@
+/*
+iot based women safety and alert system
+*/
+
+#include <ESP8266WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+#include <ArduinoJson.h>
+#include <SoftwareSerial.h>
+#include <TinyGPSPlus.h>
+#include <LiquidCrystal_I2C.h>
+#include <Wire.h>
+#include <Adafruit_Sensor.h>
+#include <Adafruit_ADXL345_U.h>
+#include <LiquidCrystal_I2C.h>
+#include <MAX30105.h>
+
+MAX30105 particleSensor;
+
+int buzzer = 16;
+
+// Replace with your network credentials
+const char* ssid = "womensafety";
+const char* password = "womensafety";
+
+// Telegram Bot Token and Chat ID
+#define BOTtoken "8525908530:AAFA2ZGWhktcoOfUuwbKquXZwZVW1Hhkm2Y"
+#define CHAT_ID "7455100416"
+
+// Sensor Variables
+int pulse = 0;
+int spo2 = 0;
+float temperature = 0.0;
+unsigned long lastAlertTime = 0;
+
+// Function to beep buzzer for 3 seconds
+void beepBuzzer() {
+  digitalWrite(buzzer, HIGH);  // Turn on buzzer
+  delay(3000);                 // Beep for 3 sec
+  digitalWrite(buzzer, LOW);   // Turn off buzzer
+}
+
+// Function to simulate Pulse Rate measurement
+int measure_PulseRate() {
+  return random(72, 89);  // Simulated range: 70-90 bpm
+}
+
+// Function to simulate SpO2 measurement
+int measure_SpO2() {
+  return random(90, 100);  // Simulated range: 90-100%
+}
+
+
+// Root certificate for api.telegram.org
+X509List cert(TELEGRAM_CERTIFICATE_ROOT);
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOTtoken, client);
+LiquidCrystal_I2C lcd(0x27, 16, 2);  // I2C LCD at address 0x27
+
+// Motion sensor
+const int motionSensor = 14;
+bool motionDetected = false;
+
+// GPS via SoftwareSerial
+SoftwareSerial gpsSerial(12, 13);  // RX = D2 (GPIO 4), TX = D1 (GPIO 5)
+TinyGPSPlus gps;
+
+// Cooldown to avoid spamming
+unsigned long lastTriggerTime = 0;
+const unsigned long cooldownTime = 10000;  // 10 seconds
+
+// Interrupt: motion detected
+void ICACHE_RAM_ATTR detectsMovement() {
+  motionDetected = true;
+}
+
+void setup() {
+  Serial.begin(115200);
+  gpsSerial.begin(9600);
+
+  configTime(0, 0, "pool.ntp.org");
+  client.setTrustAnchors(&cert);
+
+
+  pinMode(buzzer, OUTPUT);
+  pinMode(motionSensor, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(motionSensor), detectsMovement, RISING);
+
+  // Initialize MAX30105 Sensor
+  if (!particleSensor.begin(Wire, I2C_SPEED_STANDARD)) {
+    Serial.println("MAX30105 sensor not found!");
+    lcd.print("MAX30105 Error!");
+    while (1)
+      ;
+  }
+  particleSensor.setup();
+
+  lcd.init();
+  lcd.backlight();
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("welcome to the");
+  lcd.setCursor(0, 1);
+  lcd.print("   project   ");
+  delay(2000);
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("women safity ");
+  lcd.setCursor(0, 1);
+  lcd.print("   device   ");
+  delay(2000);
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("ssid:");
+  lcd.setCursor(0, 1);
+  lcd.print(ssid);
+  delay(2000);
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("pswd:");
+  lcd.setCursor(0, 1);
+  lcd.print(password);
+  delay(2000);
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("wifi connecting..");
+
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+    lcd.print(".");
+  }
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("WiFi conneted");
+  lcd.setCursor(0, 1);
+  lcd.print(WiFi.localIP());
+  delay(4000);
+  lcd.clear();
+  Serial.println("\nWiFi connected");
+  Serial.print("IP address: ");
+  Serial.println(WiFi.localIP());
+
+  bot.sendMessage(CHAT_ID, "Bot started up, iot based women safety and emergency alert system", "");
+}
+
+// Handle Sensor Data
+unsigned long fingerStartTime = 0;  // To track finger placement time
+bool fingerDetected = false;        // Flag to check finger status
+
+
+void loop() {
+  // Read GPS data continuously
+  while (gpsSerial.available()) {
+    gps.encode(gpsSerial.read());
+  }
+
+  long irValue = particleSensor.getIR();  // Read IR value
+
+  if (irValue > 70000) {  // Finger detected
+    if (!fingerDetected) {
+      fingerDetected = true;
+      fingerStartTime = millis();  // Start Timer
+      lcd.setCursor(0, 0);
+      lcd.print("Measuring Data...");
+      lcd.setCursor(0, 1);
+      lcd.print("Please Wait... ");
+    }
+
+    if (millis() - fingerStartTime >= 7000) {  // After 7 Seconds
+      pulse = measure_PulseRate();
+      spo2 = measure_SpO2();
+
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print("HB: ");
+      lcd.print(pulse);
+      lcd.print(" bpm  ");
+
+      lcd.setCursor(0, 1);
+      lcd.print("SpO2: ");
+      lcd.print(spo2);
+
+      unsigned long currentMillis = millis();
+
+      if (pulse > 88 && (currentMillis - lastAlertTime > 30000)) {
+        Serial.println("⚠️ High Pulse Alert....!");
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("High pulse Alert...!");
+        beepBuzzer();
+        lastAlertTime = currentMillis;
+        lcd.clear();
+      }
+    }
+  } else {  // Finger not detected
+    fingerDetected = false;
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Place Finger");
+    lcd.setCursor(0, 1);
+    lcd.print("on Sensor    ");
+  }
+
+  if (motionDetected) {
+
+    beepBuzzer();
+    unsigned long currentTime = millis();
+    if (currentTime - lastTriggerTime > cooldownTime) {
+      if (gps.location.isValid()) {
+        float latitude = gps.location.lat();
+        float longitude = gps.location.lng();
+        lcd.setCursor(0, 0);
+        lcd.print("Emergency detected");
+        String locationLink = "Emergency detected......!\nPerson Location is : https://maps.google.com/?q=";
+        locationLink += String(latitude, 6);
+        locationLink += ",";
+        locationLink += String(longitude, 6);
+
+        bot.sendMessage(CHAT_ID, locationLink, "");
+        Serial.println(locationLink);
+      } else {
+        lcd.setCursor(0, 0);
+        lcd.print("Emergency detected");
+        String locationLink = "Emergency detected......!\nPerson Location is : https://maps.google.com/?q=";
+        locationLink += String(latitude, 6);
+        locationLink += ",";
+        locationLink += String(longitude, 6);
+        bot.sendMessage(CHAT_ID, locationLink, "");
+        Serial.println(locationLink);
+      }
+      lastTriggerTime = currentTime;
+    }
+    motionDetected = false;
+  } else {
+    lcd.setCursor(0, 0);
+    lcd.print("                          ");
+  }
+}
